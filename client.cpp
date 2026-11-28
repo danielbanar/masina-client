@@ -1,5 +1,5 @@
-#include "/usr/include/asm-generic/ioctls.h"
-#include "/usr/include/asm-generic/termbits.h"
+#include <asm/ioctls.h>
+#include <asm/termbits.h>
 #include "config.h"
 #include "utils.h"
 #include <chrono>
