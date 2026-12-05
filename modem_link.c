@@ -278,6 +278,10 @@ static int parse_cell(const char *v, int quectel, unsigned *earfcn, int *pci, do
         return 0;
     char *end;
     long c = strtol(f[ic], &end, hex ? 16 : 10);
+    /* cell ID 0: the SIM7600 answers mid-change with the cell ID and the bandwidth zeroed (index 0 would read as
+     * 1.4 MHz), not a report */
+    if (end != f[ic] && !*end && c == 0)
+        return 0;
     *earfcn = (unsigned)strtoul(f[ie], NULL, 10);
     *pci = atoi(f[ip]);
     *mhz = MHZ[b];
@@ -285,12 +289,16 @@ static int parse_cell(const char *v, int quectel, unsigned *earfcn, int *pci, do
     return 1;
 }
 
-/* bandwidth AT reported for this EARFCN, 0 if none yet */
-static double cell_bw(const health_t *h, unsigned earfcn)
+/* bandwidth AT reported for this cell, else for another cell on this EARFCN (the same carrier), 0 if none yet */
+static double cell_bw(const health_t *h, unsigned earfcn, int pci)
 {
+    double any = 0;
     for (int i = 0; i < h->ncell; i++)
-        if (h->cell[i].earfcn == earfcn) return h->cell[i].mhz;
-    return 0;
+        if (h->cell[i].earfcn == earfcn) {
+            if (h->cell[i].pci == pci) return h->cell[i].mhz;
+            if (any == 0) any = h->cell[i].mhz;
+        }
+    return any;
 }
 
 /* cell ID AT reported for this EARFCN + PCI, -1 if none yet */
@@ -573,7 +581,7 @@ int main(int argc, char **argv)
             kv_f("temp", hl.have_t, hl.temp, 0, "C");
             kv_f("vbat", hl.have_v, hl.volt, 2, "V");
             kv_f("earfcn", s.rf_valid, s.earfcn, 0, "");
-            double bw = s.rf_valid ? cell_bw(&hl, s.earfcn) : 0;
+            double bw = s.rf_valid ? cell_bw(&hl, s.earfcn, s.pci) : 0;
             kv_f("bw", bw > 0, bw, bw < 2 ? 1 : 0, "MHz");
             kv_f("pci", s.rf_valid, s.pci, 0, "");
             long cid = s.rf_valid ? cell_id(&hl, s.earfcn, s.pci) : -1;
