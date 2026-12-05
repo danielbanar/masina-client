@@ -460,6 +460,8 @@ Source: radio link monitoring (0xB18A).
 |---|---|---|---|
 | `rlm_oos` | % | The modem's estimate of the downlink control channel's block error rate (out-of-sync). | High = the downlink is close to unusable. |
 | `t310` | 0/1 | 1 if the T310 timer ran in the interval: the modem lost sync with the cell. | If it doesn't recover before T310 expires (typically 1 s), a radio link failure follows (`reestablishment` event). |
+| `ta` | steps | Timing advance now: the last RACH's (handover or new connection), moved by the network's timing advance commands since (0xB063, about every 2 s while connected). NA until the first RACH after modem_link starts. | One step = 78.1 m; a modem standing still flickers by 1 step. |
+| `distance` | m | `ta` × 78.1 m: distance to the serving cell's antenna along the radio path (includes the height). | Jumps to the new cell's distance at a handover. |
 
 ---
 

@@ -31,6 +31,9 @@
  *       meas_report (modem reports a neighbour meeting a rule, usually just before a handover), handover /
  *       handover_done (target, duration), rach (timing advance -> distance to the tower), reestablishment (radio
  *       link failure)
+ *   Distance (0xB063 MAC DL TB v2, verified on SIM7600): ta / distance on every line = the last RACH's timing advance
+ *       moved by the network's timing advance commands since (about every 2 s while connected, +-1 step = 78.1 m);
+ *       NA until the first RACH since start (a handover or a new connection)
  *   RLM (0xB18A v1): out-of-sync BLER estimate and T310 (radio link failure timer running)
  *   Modem temperature / supply voltage via AT (SIMCom AT+CPMUTEMP, Quectel AT+QTEMP; AT+CBC) every 5 s; NA if the
  *   AT port is busy.
@@ -424,7 +427,7 @@ int main(int argc, char **argv)
                     LOG_UL_BUF & 0xfff, LOG_UL_TXST & 0xfff, LOG_PHICH & 0xfff, LOG_PUSCH_PC & 0xfff, LOG_RLC_DL & 0xfff,
                     LOG_RLC_UL & 0xfff, LOG_PDCP_UL & 0xfff, LOG_NCELL & 0xfff, LOG_RLM & 0xfff, LOG_CONN_NB & 0xfff,
                     LOG_RRC_OTA & 0xfff, LOG_RACH_TRIG & 0xfff, LOG_RACH_ATT & 0xfff, LOG_NAS_ESM_IN & 0xfff,
-                    LOG_NAS_ESM_OUT & 0xfff, LOG_NAS_EMM_IN & 0xfff, LOG_NAS_EMM_OUT & 0xfff };
+                    LOG_NAS_ESM_OUT & 0xfff, LOG_NAS_EMM_IN & 0xfff, LOG_NAS_EMM_OUT & 0xfff, LOG_MAC_DL & 0xfff };
     int ok = -1;
     for (int i = 0; i < 3 && ok < 0; i++)
         ok = diag_set_log_mask(&d, 0xB, codes, sizeof(codes) / sizeof(codes[0]));
@@ -475,6 +478,10 @@ int main(int argc, char **argv)
             if (code == LOG_RRC_OTA) mob_rrc(&mob, mts, body, len);
             else if (code == LOG_RACH_TRIG) mob_rach_trig(&mob, body, len);
             else if (code == LOG_RACH_ATT) mob_rach_att(&mob, mts, body, len);
+            else if (code == LOG_MAC_DL) {
+                int steps;
+                if (mac_dl_ta(body, len, &steps)) mob_ta_cmd(&mob, steps);
+            }
             else if (code == LOG_NAS_EMM_IN || code == LOG_NAS_ESM_IN) mob_nas(&mob, mts, body, len, 1);
             else if (code == LOG_NAS_EMM_OUT || code == LOG_NAS_ESM_OUT) mob_nas(&mob, mts, body, len, 0);
             if (mob.nev) print_events(&mob, hl.model, table, toff);
@@ -607,6 +614,8 @@ int main(int argc, char **argv)
             kv_f("trigger_ttt", trig.valid, trig.ttt, 0, "ms");
             kv_f("rlm_oos", s.rlm_oos.n > 0, mean(&s.rlm_oos), 0, "%");
             kv_f("t310", s.rlm_oos.n > 0, s.t310, 0, "");
+            kv_f("ta", mob.ta_valid, mob.ta, 0, "");  /* last, so the fields before keep their positions */
+            kv_f("distance", mob.ta_valid, mob.ta * 78.1, 0, "m");
             kv_end();
         } else {
             char gs[96], ns[48], ts[40], c1[16], c2[16], c3[16], c4[16], c5[16];
