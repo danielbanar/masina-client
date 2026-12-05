@@ -17,9 +17,10 @@
  * per preset, its ladder as one row per level (and any settings it sets itself):
  *   [performance-low]
  *   # level  kbit/s  fps  despike  sharpness  color      fps <= 1: share of the camera's rate, above 1: fps
- *      5     4000    1    -        -          -          despike, sharpness: the camera's value; color 1 / 0 (gray)
+ *      6     4000    1    -        -          -          despike, sharpness: the camera's value; color 1 / 0 (gray)
  *      ...                                               "-": the camera's own
- *      0     1000    1    -        -          -
+ *      1     1000    1    -        -          -
+ *      0     1000    1    15       0          -
  *     -1     1000    40   15       0          -
  *     -2     1000    40   15       0          0
  * The ladder: cheapest at the bottom, the preset's max at the top. With link_ladder off (ALINK_LINK_LADDER) it ends

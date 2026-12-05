@@ -68,20 +68,22 @@ camera:
 
 | Level | Bitrate (kbit/s) | Frame rate | Picture |
 |---|---|---|---|
-| +5 | 4000 (the preset's max) | 60 | full |
-| +4 | 3400 | 60 | full |
-| +3 | 2800 | 60 | full |
-| +2 | 2200 | 60 | full |
-| +1 | 1600 | 60 | full |
-| 0 | 1000 (the floor) | 60 | full |
+| +6 | 4000 (the preset's max) | 60 | full |
+| +5 | 3400 | 60 | full |
+| +4 | 2800 | 60 | full |
+| +3 | 2200 | 60 | full |
+| +2 | 1600 | 60 | full |
+| +1 | 1000 (the floor) | 60 | full |
+| 0 | 1000 | 60 | despike 15, sharpness 0 |
 | -1 | 1000 | 40 | despike 15, sharpness 0 |
 | -2 | 1000 | 40 | + grayscale |
 | -3 | 1000 | 30 | grayscale |
 | -4 | 1000 | 20 | grayscale |
 | -5 | 1000 | 15 | grayscale |
 
-- **Bitrate levels:** in the repo's file 5 above 0, spaced evenly from the floor to the preset's max (balanced: 2400
-  3800 5200 6600 8000; quality: 4000 7000 10000 13000 16000). Fine steps near the top, where it runs most of the time;
+- **Bitrate levels:** in the repo's file five above the floor, spaced evenly from it to the preset's max (balanced:
+  2400 3800 5200 6600 8000; quality: 4000 7000 10000 13000 16000; their floor is level 0, without the despike /
+  sharpness level at full frame rate the performance presets have). Fine steps near the top, where it runs most of the time;
   big ones near the floor, where it has to get down fast. The lowest level's bitrate is the floor (stock waybeam
   doesn't encode below 1000).
 - **Picture levels:** a lower frame rate (at most the camera's own) and / or forced despike, sharpness or grayscale.
@@ -105,7 +107,7 @@ camera:
 
 ### Clear: up
 
-- After `up_after` s clear: **one level per `up_gap` s** (performance-* 1.5 s: from -5 to +5 in 15 s).
+- After `up_after` s clear: **one level per `up_gap` s** (performance-* 1.5 s: from -5 to +6 in 16.5 s).
 - **Hold below a failed level:** each congestion remembers the level it started at (`hold_level`). The levels from
   there up wait 10 s after its last congested line. Climbing back and congesting again at that level or lower within
   2 min doubles the wait: 20, 40, then 60 s at most (`hold_n`, `hold`). 2 min without congestion is a fresh start. So
@@ -116,7 +118,7 @@ camera:
 
 - Frame rate and bitrate are set with `/api/v1/live/set` (not written to flash).
 - The ISP values come from the ladder's despike, sharpness and color columns (`nr_despike`, `sharpness`,
-  `color_to_gray`); in the repo's file despike 15 and sharpness 0 from level -1, grayscale from -2. The camera's own
+  `color_to_gray`); in the repo's file despike 15 and sharpness 0 from level 0 (balanced and quality: -1), grayscale from -2. The camera's own
   values are read when a level first forces them and put back on a level with `-` (a setting the camera had on auto
   comes back as a fixed value until waybeam restarts). While forced, they are checked every 3 s and set again, since
   waybeam loses them on every restart.
@@ -208,7 +210,8 @@ qmin_high = 20                      a preset's own settings (the rest from [sett
 
 The repo's presets:
 
-The three performance presets react the same (fast, low latency first) and differ only in their max bitrate.
+The three performance presets react the same (fast, low latency first) and differ only in their max bitrate; their
+level 0 tries despike / sharpness at the full frame rate before any frames go.
 
 | | performance-low (default) / -mid / -high | balanced | quality |
 |---|---|---|---|
@@ -216,7 +219,7 @@ The three performance presets react the same (fast, low latency first) and diffe
 | congested: `qmin_high` / `qbytes_min` / `qbytes_high` | 10 ms / 5 KB / 50 KB | 20 ms / 10 KB / 100 KB | 40 ms / 20 KB / off |
 | clear: `qmin_clear` / `qbytes_clear` | 3 ms / 5 KB | 5 ms / 5 KB | 10 ms / 10 KB |
 | aim: `ul_share` / `drain` | 70 % / 0.5 s | 80 % / 1.0 s | 90 % / 2.0 s |
-| bitrate levels +1 ... +5 | low 1600 2200 2800 3400 4000<br>mid 2000 3000 4000 5000 6000<br>high 2400 3800 5200 6600 8000 | 2400 3800 5200 6600 8000 | 4000 7000 10000 13000 16000 |
+| bitrate levels above the floor | low 1600 2200 2800 3400 4000<br>mid 2000 3000 4000 5000 6000<br>high 2400 3800 5200 6600 8000 | 2400 3800 5200 6600 8000 | 4000 7000 10000 13000 16000 |
 | lowest in one go (`cut_floor`) | 0.25 of the bitrate | 0.50 | 0.50 |
 | up after (`up_after`) | 1.5 s clear | 2.0 s clear | 1.0 s clear |
 | a level up every (`up_gap`) | 1.5 s | 1.0 s | 0.75 s |
@@ -232,27 +235,27 @@ when it only weakens, it goes to the level of the aim.
 The link drops to 0.6 Mbit/s for 15 s (it can't carry even the floor), normal scene:
 
 ```
- 0.00  congestion  +5 -> 0    4000 -> 1000 kbit/s (one line: the aim is below every bitrate level)
- 0.50  congestion  -1         40 fps, despike/sharpness
- 1.00  congestion  -2         grayscale
- 1.50  congestion  -3         30 fps
- 2.00  congestion  -4         20 fps
- 2.50  congestion  -5         15 fps (the bottom)
+ 0.00  congestion  +6 -> +1   4000 -> 1000 kbit/s (one line: the aim is below every bitrate level)
+ 0.50  congestion  0          despike/sharpness, still 60 fps
+ 1.00  congestion  -1         40 fps
+ 1.50  congestion  -2         grayscale
+ 2.00  congestion  -3         30 fps
+ 2.50  congestion  -4         20 fps
+ 3.00  congestion  -5         15 fps (the bottom)
 15.00  the link is back; the queue drains, clear
 16.50  recover     -4 ... 0 by 22.50, one level per 1.5 s
-24.00  recover     +1 ... +4 by 28.50
-30.00  recover     +5         (+5 waited until 10 s after the last congested line, 25.00)
+24.00  recover     +1 ... +6 by 31.50
 ```
 
 A dark scene that needs 3 Mbit/s at 60 fps, the link drops to 2 Mbit/s for 15 s:
 
 ```
- 0.00  congestion  +5 -> 0    4000 -> 1000 (the aim, 70 % of 2000 minus the queue, is below 1600)
- 0.50  congestion  -1         40 fps + despike/sharpness: the camera now sends less than the link carries, the
+ 0.00  congestion  +6 -> +1   4000 -> 1000 (the aim, 70 % of 2000 minus the queue, is below 1600)
+ 0.50  congestion  0          despike/sharpness at 60 fps: the camera now sends less than the link carries, the
                               queue drains: holds there
- 3.00  recover     0          60 fps: too much again
- 3.50  congestion  -1         the second time from 0: 0 and up wait 20 s
-23.50  recover     0          (the link has been back since 15 s), then +1 ... +5 by 31.00
+ 3.00  recover     +1         the full picture: too much again
+ 3.50  congestion  0          the second time from +1: +1 and up wait 20 s
+23.50  recover     +1         (the link has been back since 15 s), then +2 ... +6 by 31.00
 ```
 
 ### The camera
@@ -316,7 +319,7 @@ ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kb
 | `isp_floor` | the level's forced camera values: 0 none, 1 despike / sharpness, 2 grayscale |
 | `link_ladder` | 1 = the picture levels below 0 are on |
 | `temp`, `therm_fps` | SoC temperature and the thermal frame-rate cap (0 = none); missing until the temperature was read |
-| `level` | the ladder level (+5 the preset's max, 0 the floor with the full picture, below 0 the picture levels) |
+| `level` | the ladder level: the highest is the preset's max; in the repo's file the floor with the full picture is +1 in the performance presets, 0 in the others |
 | `manual` | bitrate given back on disable/exit (status reply only) |
 
 Every change is printed and sent to `GROUND_IP:2224` with `prev=` and `reason=`, plus the link fields (`qdelay`,
@@ -378,14 +381,14 @@ echo "SIM;qdelay=2;ul_buf=0.5;ul_rate=8.00;qdelay_min=1;ul_buf_min=0.2" | socat 
 ```
 
 Send them 4x per second (`while :; do echo ... | socat ...; sleep 0.25; done`). Expected with performance-low from a
-3000 kbit/s bitrate (it starts at +3, 2800), 10 s congested then clear (worked through from the rules):
+3000 kbit/s bitrate (it starts at +4, 2800), 10 s congested then clear (worked through from the rules):
 
 ```
- 0.00  congestion  +3 -> 0    2800 -> 1000
- 0.50  -1 (40 fps, despike/sharpness)   1.00  -2 (grayscale)   1.50  -3 (30 fps)   2.00  -4 (20 fps)   2.50  -5 (15 fps)
+ 0.00  congestion  +4 -> +1   2800 -> 1000
+ 0.50  0 (despike/sharpness)   1.00  -1 (40 fps)   1.50  -2 (grayscale)   2.00  -3 (30 fps)   2.50  -4 (20 fps)
+ 3.00  -5 (15 fps)
 10.00  clear lines start
-11.50  recover     -4, then one level per 1.5 s: 0 at 17.50, +2 at 20.50
-22.00  recover     +3 (waited until 10 s after the last congested line), +4 23.50, +5 25.00
+11.50  recover     -4, then one level per 1.5 s: 0 at 17.50, +1 at 19.00, +4 at 23.50, +6 at 26.50
 ```
 
 The fake queue never shrinks, so the ladder runs all the way down; a real link that recovers stops it earlier.
