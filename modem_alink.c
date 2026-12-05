@@ -23,9 +23,9 @@
  *      0     1000    1    15       0          -
  *     -1     1000    40   15       0          -
  *     -2     1000    40   15       0          0
- * The ladder: cheapest at the bottom, the preset's max at the top. With link_ladder off (ALINK_LINK_LADDER) it ends
- * above the first level with a lower frame rate or a forced camera value. A level that would change nothing on the
- * camera (a frame rate above the thermal cap) is passed in the same step.
+ * The ladder: cheapest at the bottom, the preset's max at the top. A preset without picture levels simply has no rows
+ * with a lower frame rate or a forced camera value. A level that would change nothing on the camera (a frame rate above
+ * the thermal cap) is passed in the same step.
  *   congested -> down. A bitrate step: straight to the highest level the link carries (ul_share of the uplink rate,
  *                minus enough to empty the queue within `drain` s), at least one level, not below cut_floor of the
  *                bitrate in one go, one change per min_gap. A picture level: one per ladder_gap. Nothing while the
@@ -65,15 +65,15 @@
  * carries on from. The bitrate and frame rate the camera had when modem_alink took over, or the last change from
  * someone else, are restored when it is disabled or stops. No stats for 3 s: the bitrate is held.
  *
- * Control on port 2226 (all interfaces), HTTP or UDP: enable=0|1, preset=<a preset in the file> and link_ladder=0|1,
- * keys optionally prefixed "alink.". Both answer with a status line (ALINK;...;enabled=1;preset=...;bitrate=...).
+ * Control on port 2226 (all interfaces), HTTP or UDP: enable=0|1 and preset=<a preset in the file>, keys optionally
+ * prefixed "alink.". Both answer with a status line (ALINK;...;enabled=1;preset=...;bitrate=...).
  *   curl 'http://<drone>:2226/?preset=performance-low&enable=1'       any path; no query = status only
  *   echo 'preset=quality;enable=1' | nc -u -w1 <drone> 2226
  *
  * /etc/masina.conf: ALINK_ENABLED=true|false (default true), ALINK_PRESET (default performance-low; the file's
  * first preset if it has none of that name), ALINK_PRESETS=<path> (default /etc/alink_presets.conf),
- * ALINK_CAMERA=host[:port] (default 127.0.0.1:80), ALINK_LINK_LADDER=true|false (default true),
- * ALINK_THERMAL=true|false (default true), ALINK_TEMP_PROFILE=<path> (default /etc/temp_profile.conf),
+ * ALINK_CAMERA=host[:port] (default 127.0.0.1:80), ALINK_THERMAL=true|false (default true),
+ * ALINK_TEMP_PROFILE=<path> (default /etc/temp_profile.conf),
  * ALINK_CONTROL_PORT (default 2226), GROUND_IP: every change is sent there on port 2224 as
  * "ALINK;time=...;enabled=...;preset=...;bitrate=...;...;reason=...". ALINK_MIN_BITRATE, ALINK_MIN_FPS and
  * ALINK_BUF_CLEAR are in the presets file now (the ladder's levels, buf_clear) and ignored here with a warning.
@@ -127,9 +127,6 @@ static int isp_eq(const isp_t *x, const isp_t *y)
             return 0;
     return 1;
 }
-
-/* for the status: 0 nothing forced, 1 despike / sharpness, 2 grayscale */
-static int isp_stage(const isp_t *x) { return x->mask & 4 && x->v[2] ? 2 : x->mask ? 1 : 0; }
 
 /* ---- presets, from the presets file (see the repo's alink_presets.conf): nothing built in */
 typedef struct { int n; long kbps; double fps; isp_t isp; } level_spec_t; /* fps <= 1: share of the camera's rate */
@@ -338,7 +335,6 @@ typedef struct {
     char preset[32];
     char presets[128]; /* ALINK_PRESETS: the presets file */
     int enabled, control_port;
-    int link_ladder;   /* ALINK_LINK_LADDER */
     int thermal;       /* ALINK_THERMAL */
     char temp_profile[128];
 } conf_t;
@@ -351,7 +347,6 @@ static void conf_read(conf_t *c)
     snprintf(c->presets, sizeof(c->presets), "/etc/alink_presets.conf");
     c->enabled = 1;
     c->control_port = 2226;
-    c->link_ladder = 1;
     c->thermal = 1;
     snprintf(c->temp_profile, sizeof(c->temp_profile), "/etc/temp_profile.conf");
     FILE *f = fopen(MASINA_CONF, "r");
@@ -365,8 +360,6 @@ static void conf_read(conf_t *c)
             sscanf(buf, "ALINK_CONTROL_PORT=%d", &c->control_port);
             if (sscanf(buf, "ALINK_ENABLED=%15s", on) == 1 && truthy(on) >= 0)
                 c->enabled = truthy(on);
-            if (sscanf(buf, "ALINK_LINK_LADDER=%15s", on) == 1 && truthy(on) >= 0)
-                c->link_ladder = truthy(on);
             if (sscanf(buf, "ALINK_THERMAL=%15s", on) == 1 && truthy(on) >= 0)
                 c->thermal = truthy(on);
             sscanf(buf, "ALINK_TEMP_PROFILE=%127s", c->temp_profile);
@@ -565,7 +558,6 @@ typedef struct {
     int edge;             /* a network rule is close to firing (EDGE_GAP) */
     int cell;             /* serving cell: 0 not seen yet, 1 there (earfcn, pci), 2 lost */
     double earfcn, pci, grace_until;
-    int link_ladder;      /* congestion at the floor goes on down the ladder (ALINK_LINK_LADDER, control port) */
     int fps_cap;          /* frame rate the ladder allows (fps_full when not on it) */
     isp_t isp;            /* the ISP values the level forces now (mask 0: the camera's own) */
     int isp_saved[ISP_N]; /* the camera's values before they were forced, to put back (-1 unknown) */
@@ -600,9 +592,8 @@ static size_t status_core(const alink_t *a, char *o, size_t size)
     char tm[16];
     time_t wall = time(NULL);
     strftime(tm, sizeof(tm), "%H:%M:%S", localtime(&wall));
-    size_t n = snprintf(o, size, "ALINK;time=%s;enabled=%d;preset=%s;bitrate=%ldkbps;max=%ldkbps;fps=%d;fps_cap=%d;isp_floor=%d;link_ladder=%d",
-                        tm, a->enabled, a->p ? a->p->name : "NA", a->current, a->p ? a->p->max_kbps : 0, a->fps, a->fps_cap,
-                        isp_stage(&a->isp), a->link_ladder);
+    size_t n = snprintf(o, size, "ALINK;time=%s;enabled=%d;preset=%s;bitrate=%ldkbps;max=%ldkbps;fps=%d",
+                        tm, a->enabled, a->p ? a->p->name : "NA", a->current, a->p ? a->p->max_kbps : 0, a->fps);
     if (a->temp >= 0 && n < size)
         n += snprintf(o + n, size - n, ";temp=%dC;therm_fps=%d", a->temp, a->therm_fps);
     if (n < size) /* last, so the fields before keep their positions */
@@ -756,24 +747,19 @@ static const level_t *lv(const alink_t *a, int k) { return &a->lv[k - a->lv_lo];
 /* the full frame rate and picture: a bitrate level, not a picture level */
 static int full_pic(const alink_t *a, int k) { return lv(a, k)->fps == a->fps_full && !lv(a, k)->isp.mask; }
 
-/* the preset's levels for the camera's full frame rate; with link_ladder off they end above the first picture level.
- * a->level is clamped into them. */
+/* the preset's levels for the camera's full frame rate. a->level is clamped into them. */
 static void ladder_build(alink_t *a)
 {
     const preset_t *p = a->p;
     if (!p || a->fps_full <= 0)
         return;
-    int n = 0;
-    for (; n < p->nlv; n++) {
-        const level_spec_t *s = &p->lv[n];
+    int n = p->nlv;
+    for (int i = 0; i < n; i++) {
+        const level_spec_t *s = &p->lv[i];
         int fps = s->fps <= 1 ? (int)(a->fps_full * s->fps + 0.5) : s->fps < a->fps_full ? (int)(s->fps + 0.5) : a->fps_full;
         if (fps < 1) fps = 1;
-        if (n && !a->link_ladder && (fps < a->fps_full || s->isp.mask))
-            break;
-        a->lv[p->nlv - 1 - n] = (level_t){ s->kbps, fps, s->isp }; /* bottom first, moved down below */
+        a->lv[n - 1 - i] = (level_t){ s->kbps, fps, s->isp }; /* bottom first */
     }
-    if (n < p->nlv) /* left out the bottom ones */
-        memmove(a->lv, a->lv + (p->nlv - n), n * sizeof(a->lv[0]));
     a->lv_n = n;
     a->lv_hi = p->lv[0].n;
     a->lv_lo = p->lv[0].n - n + 1;
@@ -1150,19 +1136,6 @@ static int command(alink_t *a, const conf_t *c, char *q)
                 a->enabled = 0;
                 release(a, c, "disable");
             }
-        } else if (!strcmp(tok, "link_ladder")) {
-            int on = truthy(v);
-            if (on < 0) {
-                ok = 0;
-            } else if (on != a->link_ladder) {
-                int k = a->level;
-                a->link_ladder = on;
-                ladder_build(a); /* the picture levels come or go */
-                if (a->enabled && a->lv_n && k < a->lv_lo)
-                    level_set(a, c, now(), a->lv_lo, "link_ladder_off", NULL); /* was on a picture level */
-                else
-                    report(a, on ? "link_ladder_on" : "link_ladder_off", a->current, NULL);
-            }
         } else if (!strcmp(tok, "preset")) {
             const preset_t *p = preset_find(v);
             if (!p) {
@@ -1262,7 +1235,6 @@ int main(int argc, char **argv)
     conf_read(&c);
     static alink_t a = { .camera_ok = -1, .stats_ok = 1, .last_change = -1e9, .clear_since = -1, .buf_high_t = -1e9,
                          .temp = -1, .therm_level = -1 };
-    a.link_ladder = c.link_ladder;
     udp_open(c.ground_ip);
     presets_reload(&a, &c, argc > 1 ? argv[1] : c.preset); /* enables it as masina.conf says if there are presets */
 

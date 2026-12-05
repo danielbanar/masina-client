@@ -87,8 +87,7 @@ camera:
   big ones near the floor, where it has to get down fast. The lowest level's bitrate is the floor (stock waybeam
   doesn't encode below 1000).
 - **Picture levels:** a lower frame rate (at most the camera's own) and / or forced despike, sharpness or grayscale.
-  `ALINK_LINK_LADDER=false` (or `link_ladder=0` on the control port) leaves them out: the ladder ends at the last
-  level above the first picture level.
+  A preset without them just has no such rows: its ladder ends at the bitrate floor.
 - **Thermal cap:** a level that changes nothing on the camera (a frame rate above the cap) is passed in the same step.
 - Every report carries `level=`.
 
@@ -279,7 +278,6 @@ A dark scene that needs 3 Mbit/s at 60 fps, the link drops to 2 Mbit/s for 15 s:
 | `ALINK_ENABLED` | `true` | adaptive link on/off |
 | `ALINK_PRESET` | `performance-low` | a preset in the presets file (its first if there is none of that name) |
 | `ALINK_PRESETS` | `/etc/alink_presets.conf` | the presets file |
-| `ALINK_LINK_LADDER` | `true` | the picture levels below 0 (see above) |
 | `ALINK_THERMAL` | `true` | thermal throttling |
 | `ALINK_TEMP_PROFILE` | `/etc/temp_profile.conf` | thermal profile |
 | `ALINK_CAMERA` | `127.0.0.1:80` | waybeam HTTP API |
@@ -295,19 +293,18 @@ separated by `&` or `;`. No query = status only. A bad key or value answers `err
 |---|---|
 | `enable` | `0` / `1` |
 | `preset` | a preset in the presets file |
-| `link_ladder` | `0` / `1` |
 
 ```sh
 curl 'http://<drone>:2226/'                                    # status
-curl 'http://<drone>:2226/?preset=balanced&link_ladder=0'
+curl 'http://<drone>:2226/?preset=balanced'
 echo 'preset=quality;enable=1' | nc -u -w1 <drone> 2226
 ```
 
 ### Status and reports
 
 ```
-ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kbps;fps=30;fps_cap=30;isp_floor=2;
-      link_ladder=1;temp=64C;therm_fps=0;level=-3;manual=3000kbps
+ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kbps;fps=30;temp=64C;therm_fps=0;
+      level=-3;manual=3000kbps
 ```
 
 | Field | |
@@ -315,9 +312,6 @@ ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kb
 | `bitrate` | target given to the encoder (waybeam counts in units of 1024 bit/s) |
 | `max` | the preset's max |
 | `fps` | frame rate the camera runs |
-| `fps_cap` | frame rate the level allows |
-| `isp_floor` | the level's forced camera values: 0 none, 1 despike / sharpness, 2 grayscale |
-| `link_ladder` | 1 = the picture levels below 0 are on |
 | `temp`, `therm_fps` | SoC temperature and the thermal frame-rate cap (0 = none); missing until the temperature was read |
 | `level` | the ladder level: the highest is the preset's max; in the repo's file the floor with the full picture is +1 in the performance presets, 0 in the others |
 | `manual` | bitrate given back on disable/exit (status reply only) |
@@ -333,7 +327,7 @@ Every change is printed and sent to `GROUND_IP:2224` with `prev=` and `reason=`,
 | `external` | someone else changed the bitrate; carried on from there |
 | `fps` | frame rate set again (e.g. after the camera lost it) |
 | `thermal` | the thermal frame-rate cap changed |
-| `preset`, `link_ladder_on`, `link_ladder_off` | changed on the control port |
+| `preset` | changed on the control port |
 | `edge`, `handover`, `service`, `no_service` | network events from modem_link |
 | `presets`, `presets_error`, `no_presets` | the presets file changed and is used / has an error (the old values stay) / is missing or unusable at start (the bitrate is left alone) |
 | `no_data` | no stats for 3 s, everything held |
