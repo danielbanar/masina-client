@@ -63,7 +63,7 @@ On every stats line from modem_link (every 0.25 s; if several are waiting, only 
 ### The ladder
 
 One level per complete camera setting (bitrate, frame rate, picture): congestion moves it down, a clear link moves it
-up. Performance preset, 60 fps camera, defaults:
+up. The levels come from the presets file (below); the repo's `alink_presets.conf`, performance preset, 60 fps camera:
 
 | Level | Bitrate (kbit/s) | Frame rate | Picture |
 |---|---|---|---|
@@ -72,18 +72,20 @@ up. Performance preset, 60 fps camera, defaults:
 | +3 | 2800 | 60 | full |
 | +2 | 2200 | 60 | full |
 | +1 | 1600 | 60 | full |
-| 0 | 1000 (`ALINK_MIN_BITRATE`) | 60 | full |
+| 0 | 1000 (the floor) | 60 | full |
 | -1 | 1000 | 40 | despike 15, sharpness 0 |
 | -2 | 1000 | 40 | + grayscale |
 | -3 | 1000 | 30 | grayscale |
 | -4 | 1000 | 20 | grayscale |
-| -5 | 1000 | 15 (`ALINK_MIN_FPS`) | grayscale |
+| -5 | 1000 | 15 | grayscale |
 
-- **Bitrate levels:** 5 above 0, spaced evenly from the floor to the preset's max (balanced: 2400 3800 5200 6600
-  8000; quality: 4000 7000 10000 13000 16000). Fine steps near the top, where it runs most of the time; big ones near
-  the floor, where it has to get down fast. Never below `ALINK_MIN_BITRATE` (stock waybeam doesn't encode below 1000).
-- **Picture levels:** frame rates are fractions of the camera's own rate (60 -> 40, 30, 20, 15, then 12 and 10 if
-  `ALINK_MIN_FPS` allows). `ALINK_LINK_LADDER=false` (or `link_ladder=0` on the control port): no levels below 0.
+- **Bitrate levels:** in the repo's file 5 above 0, spaced evenly from the floor to the preset's max (balanced: 2400
+  3800 5200 6600 8000; quality: 4000 7000 10000 13000 16000). Fine steps near the top, where it runs most of the time;
+  big ones near the floor, where it has to get down fast. The lowest level's bitrate is the floor (stock waybeam
+  doesn't encode below 1000).
+- **Picture levels:** a lower frame rate (at most the camera's own) and / or the soft or gray picture.
+  `ALINK_LINK_LADDER=false` (or `link_ladder=0` on the control port) leaves them out: the ladder ends at the last
+  level above the first picture level.
 - **Thermal cap:** a level that changes nothing on the camera (a frame rate above the cap) is passed in the same step.
 - Every report carries `level=`.
 
@@ -120,7 +122,7 @@ up. Performance preset, 60 fps camera, defaults:
 **Note:** the picture levels only help where fewer frames or less noise make the camera send less, i.e. when the
 scene needs more than the target (dark, noisy, detailed). A camera that already meets its 1000 kbit/s target puts the
 same bits into fewer frames, so on a link that can't carry even the floor, the ladder walks to the bottom without the
-queue shrinking. With a waybeam that encodes lower, a lower `ALINK_MIN_BITRATE` lets the bitrate go down instead.
+queue shrinking. With a waybeam that encodes lower, levels with a lower bitrate let the bitrate go down instead.
 
 ### The network's own warnings
 
@@ -149,12 +151,43 @@ while it is set):
 (this is also the built-in default if the file is missing: full rate below 70 °C, half from 70, 15 fps from 80, 3 fps
 from 85). The repo's `temp_profile.conf` has exactly these lines to start from; edit it and copy it to
 `/etc/temp_profile.conf` on the camera (it is read again on every check, so a change applies without a restart). A cooler band only takes over 2 °C below the hotter one (from 80-85 back to 70-80 at 78 °C), so a
-temperature on the edge doesn't flap. The cap wins over everything, the ladder and `ALINK_MIN_FPS` too, and it also
+temperature on the edge doesn't flap. The cap wins over everything, the ladder too, and it also
 works while the adaptive link is disabled. On `enable=0` the frame rate goes back no higher than the cap; on exit it
 goes back to full. It replaces the old `thermal-throttle` script, which reads the frame rate from `/etc/majestic.yaml`
 and does nothing under waybeam (disable it: `mv /etc/init.d/S96thermal /etc/init.d/off.S96thermal`).
 
-### Presets
+### The presets file
+
+Every value that steers the adaptive link is in `/etc/alink_presets.conf` (`ALINK_PRESETS` for another path); the
+repo's `alink_presets.conf` is the one to start from and documents every setting. Nothing is built in.
+
+```
+# shared by every preset (a preset's own lines override them)
+level  0  1000  full  full          level <number> <kbit/s> <fps> <picture>
+level -1  1000  40    soft            fps: full, 40 (at most 40), 2/3 (of the camera's rate)
+level -2  1000  40    gray            picture: full, soft (despike / sharpness), gray (soft + grayscale)
+...
+hold = 10
+
+[performance]                       a preset: ALINK_PRESET picks one, preset=<name> on the control port switches
+level +5  4000  full  full          its own levels (a number given twice replaces the shared one)
+...
+qmin_high = 10
+...
+```
+
+- **Shared settings:** everything before the first `[preset]` applies to every preset; a preset's own lines override
+  it. In the repo's file the picture levels and the timings that are the same everywhere are shared, each preset has
+  its bitrate levels and thresholds.
+- **The ladder:** numbered without gaps, the top is the highest number. The bitrate may stay the same going down a
+  level (a picture level) but never go up. Any presets can be added (up to 8), with any ladder (up to 24 levels).
+- **Every setting has to be there:** a missing setting, an unknown one, a bad level line or a gap in the ladder makes
+  the whole file unusable; the line goes to stderr.
+- **Changes apply within 3 s**, no restart: the preset in use goes on with the new values (`presets` report). A file
+  with an error is not used, the previous values stay (`presets_error`). Without a usable file at start the adaptive
+  link leaves the bitrate alone (`no_presets`) and starts as soon as there is one.
+
+The repo's presets:
 
 | | performance (default) | balanced | quality |
 |---|---|---|---|
@@ -182,7 +215,7 @@ The link drops to 0.6 Mbit/s for 15 s (it can't carry even the floor), normal sc
  1.00  congestion  -2         grayscale
  1.50  congestion  -3         30 fps
  2.00  congestion  -4         20 fps
- 2.50  congestion  -5         15 fps (ALINK_MIN_FPS)
+ 2.50  congestion  -5         15 fps (the bottom)
 15.00  the link is back; the queue drains, clear
 16.50  recover     -4 ... 0 by 22.50, one level per 1.5 s
 24.00  recover     +1 ... +4 by 28.50
@@ -219,9 +252,8 @@ A dark scene that needs 3 Mbit/s at 60 fps, the link drops to 2 Mbit/s for 15 s:
 | Key | Default | |
 |---|---|---|
 | `ALINK_ENABLED` | `true` | adaptive link on/off |
-| `ALINK_PRESET` | `performance` | `performance`, `balanced`, `quality` |
-| `ALINK_MIN_BITRATE` | `1000` | kbit/s, the floor (level 0): the bitrate goes no lower |
-| `ALINK_MIN_FPS` | `15` | the lowest frame rate of the picture levels |
+| `ALINK_PRESET` | `performance` | a preset in the presets file (its first if there is none of that name) |
+| `ALINK_PRESETS` | `/etc/alink_presets.conf` | the presets file |
 | `ALINK_LINK_LADDER` | `true` | the picture levels below 0 (see above) |
 | `ALINK_THERMAL` | `true` | thermal throttling |
 | `ALINK_TEMP_PROFILE` | `/etc/temp_profile.conf` | thermal profile |
@@ -237,7 +269,7 @@ separated by `&` or `;`. No query = status only. A bad key or value answers `err
 | Key | Values |
 |---|---|
 | `enable` | `0` / `1` |
-| `preset` | `performance` / `balanced` / `quality` |
+| `preset` | a preset in the presets file |
 | `link_ladder` | `0` / `1` |
 
 ```sh
@@ -278,6 +310,7 @@ Every change is printed and sent to `GROUND_IP:2224` with `prev=` and `reason=`,
 | `thermal` | the thermal frame-rate cap changed |
 | `preset`, `link_ladder_on`, `link_ladder_off` | changed on the control port |
 | `edge`, `handover`, `service`, `no_service` | network events from modem_link |
+| `presets`, `presets_error`, `no_presets` | the presets file changed and is used / has an error (the old values stay) / is missing or unusable at start (the bitrate is left alone) |
 | `no_data` | no stats for 3 s, everything held |
 
 ### Building
@@ -302,6 +335,7 @@ static glibc link is harmless: only numeric addresses are resolved.
 /etc/init.d/S93modemalink stop
 cp /usr/bin/modem_alink /usr/bin/modem_alink.orig     # once
 wget -O /usr/bin/modem_alink http://<pc>:8000/modem_alink && chmod +x /usr/bin/modem_alink
+wget -O /etc/alink_presets.conf http://<pc>:8000/alink_presets.conf    # the presets (needed)
 wget -O /etc/temp_profile.conf http://<pc>:8000/temp_profile.conf      # optional: the thermal profile
 /etc/init.d/S93modemalink start
 ```
