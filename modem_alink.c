@@ -15,7 +15,7 @@
  * Every value that steers it comes from the presets file (/etc/alink_presets.conf, the repo's alink_presets.conf;
  * nothing is built in), read again within 3 s of a change. A preset is a ladder plus its thresholds and timings.
  * The ladder: one level per camera setting (bitrate, frame rate, picture), cheapest at the bottom, the preset's max
- * at the top; the repo's file for the performance preset, 60 fps camera:
+ * at the top; the repo's file for the performance-low preset, 60 fps camera:
  *   +5 4000  +4 3400  +3 2800  +2 2200  +1 1600 kbit/s, full frame rate and picture
  *    0 1000, the full picture;  -1 40 fps + despike 15, sharpness 0;  -2 grayscale;  -3 30;  -4 20;  -5 15 fps
  * With link_ladder off (ALINK_LINK_LADDER) the levels with a lower frame rate or a soft / gray picture are left out. A
@@ -61,11 +61,11 @@
  *
  * Control on port 2226 (all interfaces), HTTP or UDP: enable=0|1, preset=<a preset in the file> and link_ladder=0|1,
  * keys optionally prefixed "alink.". Both answer with a status line (ALINK;...;enabled=1;preset=...;bitrate=...).
- *   curl 'http://<drone>:2226/?preset=performance&enable=1'       any path; no query = status only
+ *   curl 'http://<drone>:2226/?preset=performance-low&enable=1'       any path; no query = status only
  *   echo 'preset=quality;enable=1' | nc -u -w1 <drone> 2226
  *
- * /etc/masina.conf: ALINK_ENABLED=true|false (default true), ALINK_PRESET (default performance; the file's first
- * preset if it has none of that name), ALINK_PRESETS=<path> (default /etc/alink_presets.conf),
+ * /etc/masina.conf: ALINK_ENABLED=true|false (default true), ALINK_PRESET (default performance-low; the file's
+ * first preset if it has none of that name), ALINK_PRESETS=<path> (default /etc/alink_presets.conf),
  * ALINK_CAMERA=host[:port] (default 127.0.0.1:80), ALINK_LINK_LADDER=true|false (default true),
  * ALINK_THERMAL=true|false (default true), ALINK_TEMP_PROFILE=<path> (default /etc/temp_profile.conf),
  * ALINK_CONTROL_PORT (default 2226), GROUND_IP: every change is sent there on port 2224 as
@@ -315,7 +315,7 @@ typedef struct {
 static void conf_read(conf_t *c)
 {
     char camera[128] = "127.0.0.1:80", on[16];
-    snprintf(c->preset, sizeof(c->preset), "performance");
+    snprintf(c->preset, sizeof(c->preset), "performance-low");
     snprintf(c->presets, sizeof(c->presets), "/etc/alink_presets.conf");
     c->enabled = 1;
     c->control_port = 2226;

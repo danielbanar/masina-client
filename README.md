@@ -63,7 +63,8 @@ On every stats line from modem_link (every 0.25 s; if several are waiting, only 
 ### The ladder
 
 One level per complete camera setting (bitrate, frame rate, picture): congestion moves it down, a clear link moves it
-up. The levels come from the presets file (below); the repo's `alink_presets.conf`, performance preset, 60 fps camera:
+up. The levels come from the presets file (below); the repo's `alink_presets.conf`, performance-low preset, 60 fps
+camera:
 
 | Level | Bitrate (kbit/s) | Frame rate | Picture |
 |---|---|---|---|
@@ -95,7 +96,7 @@ up. The levels come from the presets file (below); the repo's `alink_presets.con
   queue x 8 / `drain` (kbit/s): a share of what the link carries, minus enough to empty the queue within `drain`
   seconds. At least one level, and not below `cut_floor` of the bitrate in one go (one stalled interval reads as ~0
   uplink). At most one change per 0.2 s (one per stats line). Without `ul_rate`: one level at a time.
-- **From level 0 down:** one level per `ladder_gap` s (performance 0.5 s, balanced and quality 1.25 s), counted from
+- **From level 0 down:** one level per `ladder_gap` s (performance-* 0.5 s, balanced and quality 1.25 s), counted from
   the last change.
 - **Hold while draining:** nothing while the standing queue is on course to be empty within 2 s, at the rate it has
   fallen since the last change. So when a level works, it stops there instead of going on down while the queue from
@@ -104,7 +105,7 @@ up. The levels come from the presets file (below); the repo's `alink_presets.con
 
 ### Clear: up
 
-- After `up_after` s clear: **one level per `up_gap` s** (performance 1.5 s: from -5 to +5 in 15 s).
+- After `up_after` s clear: **one level per `up_gap` s** (performance-* 1.5 s: from -5 to +5 in 15 s).
 - **Hold below a failed level:** each congestion remembers the level it started at (`hold_level`). The levels from
   there up wait 10 s after its last congested line. Climbing back and congesting again at that level or lower within
   2 min doubles the wait: 20, 40, then 60 s at most (`hold_n`, `hold`). 2 min without congestion is a fresh start. So
@@ -169,7 +170,7 @@ level -2  1000  40    gray            picture: full, soft (despike / sharpness),
 ...
 hold = 10
 
-[performance]                       a preset: ALINK_PRESET picks one, preset=<name> on the control port switches
+[performance-low]                   a preset: ALINK_PRESET picks one, preset=<name> on the control port switches
 level +5  4000  full  full          its own levels (a number given twice replaces the shared one)
 ...
 qmin_high = 10
@@ -189,23 +190,26 @@ qmin_high = 10
 
 The repo's presets:
 
-| | performance (default) | balanced | quality |
+The three performance presets react the same (fast, low latency first) and differ only in their max bitrate.
+
+| | performance-low (default) / -mid / -high | balanced | quality |
 |---|---|---|---|
-| max bitrate | 4000 kbit/s | 8000 kbit/s | 16000 kbit/s |
+| max bitrate | 4000 / 6000 / 8000 kbit/s | 8000 kbit/s | 16000 kbit/s |
 | congested: `qmin_high` / `qbytes_min` / `qbytes_high` | 10 ms / 5 KB / 50 KB | 20 ms / 10 KB / 100 KB | 40 ms / 20 KB / off |
 | clear: `qmin_clear` / `qbytes_clear` | 3 ms / 5 KB | 5 ms / 5 KB | 10 ms / 10 KB |
 | aim: `ul_share` / `drain` | 70 % / 0.5 s | 80 % / 1.0 s | 90 % / 2.0 s |
-| bitrate levels +1 ... +5 | 1600 2200 2800 3400 4000 | 2400 3800 5200 6600 8000 | 4000 7000 10000 13000 16000 |
+| bitrate levels +1 ... +5 | low 1600 2200 2800 3400 4000<br>mid 2000 3000 4000 5000 6000<br>high 2400 3800 5200 6600 8000 | 2400 3800 5200 6600 8000 | 4000 7000 10000 13000 16000 |
 | lowest in one go (`cut_floor`) | 0.25 of the bitrate | 0.50 | 0.50 |
 | up after (`up_after`) | 1.5 s clear | 2.0 s clear | 1.0 s clear |
 | a level up every (`up_gap`) | 1.5 s | 1.0 s | 0.75 s |
 | a level down from 0 every (`ladder_gap`) | 0.5 s | 1.25 s | 1.25 s |
 | older modem_link: `qdelay_high` / `qdelay_clear` | 50 / 20 ms | 50 / 25 ms | 100 / 40 ms |
 
-Max to the floor takes one line in performance when the link drops hard (4000 x 0.25 = 1000), up to 3 lines (0.5 s)
-in balanced and 4 (0.75 s) in quality; when it only weakens, it goes to the level of the aim.
+Max to the floor when the link drops hard: one line in performance-low (4000 x 0.25 = 1000), two (0.25 s) in -mid
+and -high (6000 -> 2000 -> 1000, 8000 -> 2400 -> 1000), up to 3 lines (0.5 s) in balanced and 4 (0.75 s) in quality;
+when it only weakens, it goes to the level of the aim.
 
-### Examples (performance, worked through from the rules)
+### Examples (performance-low, worked through from the rules)
 
 The link drops to 0.6 Mbit/s for 15 s (it can't carry even the floor), normal scene:
 
@@ -252,7 +256,7 @@ A dark scene that needs 3 Mbit/s at 60 fps, the link drops to 2 Mbit/s for 15 s:
 | Key | Default | |
 |---|---|---|
 | `ALINK_ENABLED` | `true` | adaptive link on/off |
-| `ALINK_PRESET` | `performance` | a preset in the presets file (its first if there is none of that name) |
+| `ALINK_PRESET` | `performance-low` | a preset in the presets file (its first if there is none of that name) |
 | `ALINK_PRESETS` | `/etc/alink_presets.conf` | the presets file |
 | `ALINK_LINK_LADDER` | `true` | the picture levels below 0 (see above) |
 | `ALINK_THERMAL` | `true` | thermal throttling |
@@ -281,7 +285,7 @@ echo 'preset=quality;enable=1' | nc -u -w1 <drone> 2226
 ### Status and reports
 
 ```
-ALINK;time=00:51:46;enabled=1;preset=performance;bitrate=1000kbps;max=4000kbps;fps=30;fps_cap=30;isp_floor=2;
+ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kbps;fps=30;fps_cap=30;isp_floor=2;
       link_ladder=1;temp=64C;therm_fps=0;level=-3;manual=3000kbps
 ```
 
@@ -355,7 +359,7 @@ echo "SIM;qdelay=300;ul_buf=60;ul_rate=0.50;qdelay_min=250;ul_buf_min=50" | soca
 echo "SIM;qdelay=2;ul_buf=0.5;ul_rate=8.00;qdelay_min=1;ul_buf_min=0.2" | socat - UDP-SENDTO:127.0.0.1:2225
 ```
 
-Send them 4x per second (`while :; do echo ... | socat ...; sleep 0.25; done`). Expected with performance from a
+Send them 4x per second (`while :; do echo ... | socat ...; sleep 0.25; done`). Expected with performance-low from a
 3000 kbit/s bitrate (it starts at +3, 2800), 10 s congested then clear (worked through from the rules):
 
 ```
