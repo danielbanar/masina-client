@@ -498,6 +498,7 @@ typedef struct {
     double setup_t, ho_t;       /* modem time of connection setup / pending handover command */
     const char *est_cause, *reason;
     long counts[MOB_NCOUNT];
+    int ta, ta_valid;           /* timing advance now (16 Ts steps): the last RACH's, moved by the commands since */
     int nev;
     struct { double mts; char kv[800]; } ev[MOB_MAXEV];  /* "event=...;key=value;..." */
 } mobility_t;
@@ -661,9 +662,15 @@ static void mob_rach_att(mobility_t *m, double mts, const uint8_t *b, int len)
         else snprintf(rs, sizeof(rs), "result%d", res);
         if ((mask & 2) && q + 7 <= pl) {
             int t = p[q + 5] | p[q + 6] << 8;
+            if (res == 0) { /* the absolute value the timing advance commands (mob_ta_cmd) move from */
+                m->ta = t;
+                m->ta_valid = 1;
+            }
             snprintf(ta, sizeof(ta), "%d", t);
             snprintf(dist, sizeof(dist), "%.0fm", t * 78.1);  /* one TA step = 16 Ts round trip = 78.1 m */
         } else {
+            if (res == 0)
+                m->ta_valid = 0; /* a new cell, its distance unknown: not the old cell's */
             snprintf(ta, sizeof(ta), "NA");
             snprintf(dist, sizeof(dist), "NA");
         }
@@ -672,6 +679,17 @@ static void mob_rach_att(mobility_t *m, double mts, const uint8_t *b, int len)
         m->reason = NULL;
         return;
     }
+}
+
+/* timing advance commands (0xB063, mac_dl_ta) between RACHs: the distance to the tower while connected. Nothing
+ * until the first RACH since modem_link started, which gives the absolute value. 0..1282 steps (36.213 4.2.3). */
+static void mob_ta_cmd(mobility_t *m, int steps)
+{
+    if (!m->ta_valid)
+        return;
+    m->ta += steps;
+    if (m->ta < 0) m->ta = 0;
+    if (m->ta > 1282) m->ta = 1282;
 }
 
 /* ---- NAS: registration (EMM) and data bearer (ESM) messages between the modem and the core network (3GPP TS 24.301),

@@ -355,6 +355,7 @@ __attribute__((unused)) static double parse_volt(const char *v)
 #define LOG_PDSCH  0xB173  /* LTE PHY PDSCH stat indication v5 */
 #define LOG_PUSCH  0xB139  /* LTE LL1 PUSCH tx report v25 */
 #define LOG_MAC_UL 0xB064  /* LTE MAC UL transport block */
+#define LOG_MAC_DL 0xB063  /* LTE MAC DL transport block: MAC header of each received TB (timing advance commands) */
 #define LOG_CSI    0xB14D  /* LTE PHY PUCCH CSI report v24 */
 #define LOG_MEAS   0xB193  /* LTE ML1 serving cell meas response */
 #define LOG_UL_BUF   0xB066  /* LTE MAC UL buffer status internal (subpacket v5): exact bytes queued, per subframe */
@@ -529,6 +530,55 @@ static void mac_ce(const uint8_t *h, int n, int *bsr, int *phr)
         } else if (lcid == 27)
             i += 2;
     }
+}
+
+/* 0xB063 MAC DL transport block (subpacket 7 v2, verified on SIM7600): per sample 12 bytes (SFN/subframe, RNTI type,
+ * HARQ ID, PMCH ID, TB size, RLC PDUs, padding, header length) and the MAC header. The timing advance commands in it
+ * (36.321 6.1.3.5, LCID 29: TAG ID and T_A 0..63, 31 = no change) move the uplink timing by (T_A - 31) steps of
+ * 16 Ts = 78.1 m; *steps gets their sum for the primary TAG. Returns how many there were. */
+static int mac_dl_ta(const uint8_t *b, int len, int *steps)
+{
+    int pos = 4, n = 0;
+    *steps = 0;
+    for (int i = 0; len >= 2 && i < b[1] && pos + 4 <= len; i++) {
+        int sid = b[pos], ver = b[pos + 1], sz = rd16(b + pos + 2);
+        const uint8_t *body = b + pos + 4;
+        if (sz < 4 || sz > len - pos) sz = len - pos;
+        pos += sz;
+        sz -= 4;
+        if (sid != 7 || ver != 2 || sz < 1) continue;
+        for (int j = 0, p = 1; j < body[0] && p + 12 <= sz; j++) {
+            int rnti = body[p + 2], hl = body[p + 11];
+            const uint8_t *h = body + p + 12;
+            if (hl > sz - p - 12) hl = sz - p - 12;
+            p += 12 + hl;
+            if (rnti != 0) continue;  /* C-RNTI only: paging and system information TBs have no MAC header */
+            int subs[32], ns = 0, k = 0;
+            while (k < hl && ns < 32) {
+                int e = h[k] >> 5 & 1, lcid = h[k] & 0x1f;
+                k++;
+                if (e && lcid <= 10 && k < hl)  /* SDU subheader with length field */
+                    k += h[k] >> 7 ? 2 : 1;
+                subs[ns++] = lcid;
+                if (!e) break;
+            }
+            for (int c = 0; c < ns && k < hl; c++) {  /* control elements follow the subheaders, in the same order */
+                if (subs[c] == 29) {
+                    if (h[k] >> 6 == 0) {
+                        *steps += (h[k] & 0x3f) - 31;
+                        n++;
+                    }
+                    k++;
+                } else if (subs[c] == 28)
+                    k += 6;  /* contention resolution identity */
+                else if (subs[c] == 27)
+                    k += 1;  /* activation / deactivation */
+                else if (subs[c] == 24)
+                    k += 4;  /* activation / deactivation, 4 octets */
+            }
+        }
+    }
+    return n;
 }
 
 static void stats_mac_ul(stats_t *s, const uint8_t *b, int len)
