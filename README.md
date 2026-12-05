@@ -84,7 +84,7 @@ camera:
   3800 5200 6600 8000; quality: 4000 7000 10000 13000 16000). Fine steps near the top, where it runs most of the time;
   big ones near the floor, where it has to get down fast. The lowest level's bitrate is the floor (stock waybeam
   doesn't encode below 1000).
-- **Picture levels:** a lower frame rate (at most the camera's own) and / or the soft or gray picture.
+- **Picture levels:** a lower frame rate (at most the camera's own) and / or forced despike, sharpness or grayscale.
   `ALINK_LINK_LADDER=false` (or `link_ladder=0` on the control port) leaves them out: the ladder ends at the last
   level above the first picture level.
 - **Thermal cap:** a level that changes nothing on the camera (a frame rate above the cap) is passed in the same step.
@@ -115,10 +115,11 @@ camera:
 ### The picture levels on the camera
 
 - Frame rate and bitrate are set with `/api/v1/live/set` (not written to flash).
-- The ISP values: despike (`nr_despike`) 15 and sharpness 0 from level -1, grayscale (`color_to_gray`) from -2. The
-  camera's own values are read first and put back on the way up (a setting the camera had on auto comes back as a
-  fixed value until waybeam restarts). While forced, they are checked every 3 s and set again, since waybeam loses
-  them on every restart.
+- The ISP values come from the ladder's despike, sharpness and color columns (`nr_despike`, `sharpness`,
+  `color_to_gray`); in the repo's file despike 15 and sharpness 0 from level -1, grayscale from -2. The camera's own
+  values are read when a level first forces them and put back on a level with `-` (a setting the camera had on auto
+  comes back as a fixed value until waybeam restarts). While forced, they are checked every 3 s and set again, since
+  waybeam loses them on every restart.
 
 **Note:** the picture levels only help where fewer frames or less noise make the camera send less, i.e. when the
 scene needs more than the target (dark, noisy, detailed). A camera that already meets its 1000 kbit/s target puts the
@@ -163,26 +164,43 @@ Every value that steers the adaptive link is in `/etc/alink_presets.conf` (`ALIN
 repo's `alink_presets.conf` is the one to start from and documents every setting. Nothing is built in.
 
 ```
-# shared by every preset (a preset's own lines override them)
-level  0  1000  full  full          level <number> <kbit/s> <fps> <picture>
-level -1  1000  40    soft            fps: full, 40 (at most 40), 2/3 (of the camera's rate)
-level -2  1000  40    gray            picture: full, soft (despike / sharpness), gray (soft + grayscale)
-...
-hold = 10
-
-[performance-low]                   a preset: ALINK_PRESET picks one, preset=<name> on the control port switches
-level +5  4000  full  full          its own levels (a number given twice replaces the shared one)
-...
+[settings]                          the thresholds and timings, for every preset that doesn't set them itself
 qmin_high = 10
 ...
+hold = 10
+...
+
+[performance-low]                   a preset: ALINK_PRESET picks one, preset=<name> on the control port switches
+# level  bitrate  framerate  despike  sharpness  color
+   5     4000     1          -        -          -
+   4     3400     1          -        -          -
+   ...
+   0     1000     1          -        -          -
+  -1     1000     40         15       0          -
+  -2     1000     40         15       0          0
+   ...
+
+[balanced]
+qmin_high = 20                      a preset's own settings (the rest from [settings])
+...
+# level  bitrate  framerate  despike  sharpness  color
+   ...
 ```
 
-- **Shared settings:** everything before the first `[preset]` applies to every preset; a preset's own lines override
-  it. In the repo's file the picture levels and the timings that are the same everywhere are shared, each preset has
-  its bitrate levels and thresholds.
-- **The ladder:** numbered without gaps, the top is the highest number. The bitrate may stay the same going down a
-  level (a picture level) but never go up. Any presets can be added (up to 8), with any ladder (up to 24 levels).
-- **Every setting has to be there:** a missing setting, an unknown one, a bad level line or a gap in the ladder makes
+| Column | |
+|---|---|
+| `level` | numbered without gaps; the top is the highest number |
+| `bitrate` | kbit/s; never more than the level above (it may stay the same: a picture level) |
+| `framerate` | 1 or less: a share of the camera's rate (60 fps camera: 1 = 60, 0.75 = 45, 0.5 = 30); above 1: frames per second (30 = 30), at most the camera's rate |
+| `despike` | the camera's `nr_despike` from this level on, `-` = the camera's own |
+| `sharpness` | the camera's `sharpness` from this level on, `-` = the camera's own |
+| `color` | 1 color, 0 grayscale, `-` = the camera's own |
+
+- **Settings:** `[settings]` holds every threshold and timing (the repo's file documents each one); a preset can set
+  any of them itself as `key = value` in its section. In the repo's file the performance presets are just ladders,
+  balanced and quality set their own thresholds.
+- **Presets:** any can be added (up to 8), each with any ladder (up to 24 levels).
+- **Every setting has to be there:** a missing setting, an unknown one, a bad ladder row or a gap in the ladder makes
   the whole file unusable; the line goes to stderr.
 - **Changes apply within 3 s**, no restart: the preset in use goes on with the new values (`presets` report). A file
   with an error is not used, the previous values stay (`presets_error`). Without a usable file at start the adaptive
@@ -295,7 +313,7 @@ ALINK;time=00:51:46;enabled=1;preset=performance-low;bitrate=1000kbps;max=4000kb
 | `max` | the preset's max |
 | `fps` | frame rate the camera runs |
 | `fps_cap` | frame rate the level allows |
-| `isp_floor` | the level's ISP stage: 0 off, 1 despike 15 + sharpness 0, 2 grayscale too |
+| `isp_floor` | the level's forced camera values: 0 none, 1 despike / sharpness, 2 grayscale |
 | `link_ladder` | 1 = the picture levels below 0 are on |
 | `temp`, `therm_fps` | SoC temperature and the thermal frame-rate cap (0 = none); missing until the temperature was read |
 | `level` | the ladder level (+5 the preset's max, 0 the floor with the full picture, below 0 the picture levels) |

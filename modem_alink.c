@@ -13,13 +13,18 @@
  * qdelay_min (older modem_link) use the interval average as before.
  *
  * Every value that steers it comes from the presets file (/etc/alink_presets.conf, the repo's alink_presets.conf;
- * nothing is built in), read again within 3 s of a change. A preset is a ladder plus its thresholds and timings.
- * The ladder: one level per camera setting (bitrate, frame rate, picture), cheapest at the bottom, the preset's max
- * at the top; the repo's file for the performance-low preset, 60 fps camera:
- *   +5 4000  +4 3400  +3 2800  +2 2200  +1 1600 kbit/s, full frame rate and picture
- *    0 1000, the full picture;  -1 40 fps + despike 15, sharpness 0;  -2 grayscale;  -3 30;  -4 20;  -5 15 fps
- * With link_ladder off (ALINK_LINK_LADDER) the levels with a lower frame rate or a soft / gray picture are left out. A
- * level that would change nothing on the camera (a frame rate above the thermal cap) is passed in the same step.
+ * nothing is built in), read again within 3 s of a change: [settings] (the thresholds and timings) and one section
+ * per preset, its ladder as one row per level (and any settings it sets itself):
+ *   [performance-low]
+ *   # level  kbit/s  fps  despike  sharpness  color      fps <= 1: share of the camera's rate, above 1: fps
+ *      5     4000    1    -        -          -          despike, sharpness: the camera's value; color 1 / 0 (gray)
+ *      ...                                               "-": the camera's own
+ *      0     1000    1    -        -          -
+ *     -1     1000    40   15       0          -
+ *     -2     1000    40   15       0          0
+ * The ladder: cheapest at the bottom, the preset's max at the top. With link_ladder off (ALINK_LINK_LADDER) it ends
+ * above the first level with a lower frame rate or a forced camera value. A level that would change nothing on the
+ * camera (a frame rate above the thermal cap) is passed in the same step.
  *   congested -> down. A bitrate step: straight to the highest level the link carries (ul_share of the uplink rate,
  *                minus enough to empty the queue within `drain` s), at least one level, not below cut_floor of the
  *                bitrate in one go, one change per min_gap. A picture level: one per ladder_gap. Nothing while the
@@ -108,13 +113,25 @@
 #define THERM_HYST 2      /* degrees below a band before going back up from it */
 #define THERM_MAX 16      /* profile lines */
 
-/* the picture levels' ISP values (/api/v1/iq): despike and sharpness from the preset (soft), grayscale too (gray) */
+/* the camera's ISP values a level can force (/api/v1/iq): the despike, sharpness and color columns of the ladder */
 static const char *ISP_KEYS[ISP_N] = { "nr_despike", "sharpness", "color_to_gray" };
-enum { ISP_OFF, ISP_SOFT, ISP_FULL };
-static int isp_forced(int level, int i) { return level >= ISP_FULL || (level == ISP_SOFT && i < 2); }
+typedef struct { unsigned mask; int v[ISP_N]; } isp_t; /* forced keys (bit i) and their values; others: the camera's */
+
+static int isp_eq(const isp_t *x, const isp_t *y)
+{
+    if (x->mask != y->mask)
+        return 0;
+    for (int i = 0; i < ISP_N; i++)
+        if (x->mask >> i & 1 && x->v[i] != y->v[i])
+            return 0;
+    return 1;
+}
+
+/* for the status: 0 nothing forced, 1 despike / sharpness, 2 grayscale */
+static int isp_stage(const isp_t *x) { return x->mask & 4 && x->v[2] ? 2 : x->mask ? 1 : 0; }
 
 /* ---- presets, from the presets file (see the repo's alink_presets.conf): nothing built in */
-typedef struct { int n; long kbps; int fps, den, isp; } level_spec_t; /* fps 0: full; den: fps/den of the camera's */
+typedef struct { int n; long kbps; double fps; isp_t isp; } level_spec_t; /* fps <= 1: share of the camera's rate */
 
 typedef struct {
     char name[32];
@@ -130,7 +147,6 @@ typedef struct {
     double hold, hold_max, hold_memory; /* hold below a failed level (see the top) */
     double handover_grace, edge_gap;   /* s without changes after a cell change; dB of a rule that stops raising */
     double buf_clear, buf_quiet;       /* KB peak buffer (0 = off) that stops raising for buf_quiet s */
-    double despike, sharpness;         /* the soft / gray picture's ISP values */
     unsigned set;                      /* the keys given (bit per PKEYS entry) */
     level_spec_t lv[LV_MAX];           /* the ladder, top first once checked */
     int nlv;
@@ -142,7 +158,7 @@ static const struct { const char *key; size_t off; } PKEYS[] = {
     PK(qmin_high), PK(qbytes_min), PK(qbytes_high), PK(qmin_clear), PK(qbytes_clear), PK(qdelay_high),
     PK(qdelay_clear), PK(ul_share), PK(drain), PK(cut_floor), PK(min_gap), PK(ladder_gap), PK(drain_wait),
     PK(up_after), PK(up_gap), PK(hold), PK(hold_max), PK(hold_memory), PK(handover_grace), PK(edge_gap),
-    PK(buf_clear), PK(buf_quiet), PK(despike), PK(sharpness),
+    PK(buf_clear), PK(buf_quiet),
 };
 #define NPKEYS (int)(sizeof(PKEYS) / sizeof(PKEYS[0]))
 
@@ -177,22 +193,27 @@ static const preset_t *preset_find(const char *name)
     return NULL;
 }
 
-/* "level <n> <kbit/s> <fps> <picture>": fps full / 40 / 2/3, picture full / soft / gray; replaces the level n */
-static int level_line(preset_t *p, const char *s)
+/* a ladder row "<level> <kbit/s> <fps> <despike> <sharpness> <color>": fps <= 1 a share of the camera's rate (0.75 of
+ * 60 = 45), above 1 frames per second; despike / sharpness the camera's values, color 1 or 0 (grayscale); "-" keeps
+ * the camera's own. Replaces a row of the same level. */
+static int level_row(preset_t *p, const char *s)
 {
     level_spec_t v = { 0 };
-    char fps[16], pic[16];
-    int a, b;
-    if (sscanf(s, "%d %ld %15s %15s", &v.n, &v.kbps, fps, pic) != 4 || v.kbps <= 0)
+    char fps[16], col[ISP_N][16], *end;
+    if (sscanf(s, "%d %ld %15s %15s %15s %15s", &v.n, &v.kbps, fps, col[0], col[1], col[2]) != 6 || v.kbps <= 0)
         return 0;
-    if (!strcmp(fps, "full")) v.fps = 0;
-    else if (sscanf(fps, "%d/%d", &a, &b) == 2 && a > 0 && b > 0) { v.fps = a; v.den = b; }
-    else if (sscanf(fps, "%d", &a) == 1 && a > 0 && !strchr(fps, '/')) v.fps = a;
-    else return 0;
-    if (!strcmp(pic, "full")) v.isp = ISP_OFF;
-    else if (!strcmp(pic, "soft")) v.isp = ISP_SOFT;
-    else if (!strcmp(pic, "gray")) v.isp = ISP_FULL;
-    else return 0;
+    v.fps = strtod(fps, &end);
+    if (*end || v.fps <= 0)
+        return 0;
+    for (int i = 0; i < ISP_N; i++) {
+        if (!strcmp(col[i], "-"))
+            continue;
+        long x = strtol(col[i], &end, 10);
+        if (*end || x < 0 || (i == 2 && x > 1))
+            return 0;
+        v.isp.mask |= 1u << i;
+        v.isp.v[i] = i == 2 ? !x : (int)x; /* color 0 = color_to_gray 1 */
+    }
     int i = 0;
     while (i < p->nlv && p->lv[i].n != v.n) i++;
     if (i == LV_MAX) return 0;
@@ -236,8 +257,9 @@ static int preset_check(preset_t *p, const char *path)
     return 1;
 }
 
-/* reads the presets file: settings before the first [preset] go to every preset, a preset's own lines override them.
- * Returns how many presets it has, 0 if it is missing or has an error anywhere (the reason on stderr). */
+/* reads the presets file: [settings] go to every preset that does not set them itself; a preset is its ladder rows
+ * and the settings it sets. Returns how many presets it has, 0 if it is missing or has an error anywhere (the reason
+ * on stderr). */
 static int presets_read(const char *path, preset_t *out, int max)
 {
     FILE *f = fopen(path, "r");
@@ -260,17 +282,20 @@ static int presets_read(const char *path, preset_t *out, int max)
             continue;
         if (*s == '[') {
             char name[32];
-            if (sscanf(s, "[%31[^]]]", name) != 1 || n == max) {
+            if (sscanf(s, "[%31[^]]]", name) != 1 || (strcmp(name, "settings") && n == max)) {
                 fprintf(stderr, "%s:%d: %s\n", path, ln, n == max ? "too many presets" : "bad section");
                 ok = 0;
-                break;
+            } else if (!strcmp(name, "settings")) {
+                cur = &shared;
+            } else {
+                memset(&out[n], 0, sizeof(out[n]));
+                snprintf(out[n].name, sizeof(out[n].name), "%s", name);
+                cur = &out[n++];
             }
-            out[n] = shared; /* starts from the shared settings */
-            snprintf(out[n].name, sizeof(out[n].name), "%s", name);
-            cur = &out[n++];
-        } else if (!strncmp(s, "level", 5) && isspace((unsigned char)s[5])) {
-            if (!level_line(cur, s + 6)) {
-                fprintf(stderr, "%s:%d: bad level (level <n> <kbit/s> <full|fps|a/b> <full|soft|gray>)\n", path, ln);
+        } else if (isdigit((unsigned char)*s) || ((*s == '-' || *s == '+') && isdigit((unsigned char)s[1]))) {
+            if (cur == &shared || !level_row(cur, s)) {
+                fprintf(stderr, "%s:%d: %s\n", path, ln, cur == &shared ? "a ladder row outside a preset"
+                        : "bad ladder row (level kbit/s fps despike sharpness color)");
                 ok = 0;
             }
         } else {
@@ -293,8 +318,14 @@ static int presets_read(const char *path, preset_t *out, int max)
         fprintf(stderr, "%s: no [preset]\n", path);
         ok = 0;
     }
-    for (int i = 0; ok && i < n; i++)
+    for (int i = 0; ok && i < n; i++) {
+        for (int k = 0; k < NPKEYS; k++) /* what the preset does not set: from [settings] */
+            if (!(out[i].set >> k & 1) && shared.set >> k & 1) {
+                *(double *)((char *)&out[i] + PKEYS[k].off) = *(double *)((char *)&shared + PKEYS[k].off);
+                out[i].set |= 1u << k;
+            }
         ok = preset_check(&out[i], path);
+    }
     return ok ? n : 0;
 }
 
@@ -509,7 +540,7 @@ static int link_parse(const char *line, link_t *l)
 }
 
 /* ---- state and reporting (stdout and, with GROUND_IP, the ground station) */
-typedef struct { long kbps; int fps, isp; } level_t; /* one level of the ladder: what the camera gets */
+typedef struct { long kbps; int fps; isp_t isp; } level_t; /* one level of the ladder: what the camera gets */
 
 typedef struct {
     int enabled;
@@ -535,8 +566,8 @@ typedef struct {
     double earfcn, pci, grace_until;
     int link_ladder;      /* congestion at the floor goes on down the ladder (ALINK_LINK_LADDER, control port) */
     int fps_cap;          /* frame rate the ladder allows (fps_full when not on it) */
-    int isp_floor;        /* the ladder's ISP stage: ISP_OFF, ISP_SOFT, ISP_FULL */
-    int isp_saved[ISP_N]; /* the camera's values before it, to put back (-1 unknown) */
+    isp_t isp;            /* the ISP values the level forces now (mask 0: the camera's own) */
+    int isp_saved[ISP_N]; /* the camera's values before they were forced, to put back (-1 unknown) */
     double isp_next;      /* next check that the camera still has the forced values */
     double change_queue, change_t;      /* standing queue (KB) at the last change while congested, and when */
     int temp, therm_fps, therm_level;   /* degrees C (-1 unknown), thermal frame-rate cap (0 none), profile line */
@@ -570,7 +601,7 @@ static size_t status_core(const alink_t *a, char *o, size_t size)
     strftime(tm, sizeof(tm), "%H:%M:%S", localtime(&wall));
     size_t n = snprintf(o, size, "ALINK;time=%s;enabled=%d;preset=%s;bitrate=%ldkbps;max=%ldkbps;fps=%d;fps_cap=%d;isp_floor=%d;link_ladder=%d",
                         tm, a->enabled, a->p ? a->p->name : "NA", a->current, a->p ? a->p->max_kbps : 0, a->fps, a->fps_cap,
-                        a->isp_floor, a->link_ladder);
+                        isp_stage(&a->isp), a->link_ladder);
     if (a->temp >= 0 && n < size)
         n += snprintf(o + n, size - n, ";temp=%dC;therm_fps=%d", a->temp, a->therm_fps);
     if (n < size) /* last, so the fields before keep their positions */
@@ -671,24 +702,18 @@ static void fps_update(alink_t *a, const conf_t *c) { fps_update_r(a, c, "fps");
 
 /* ---- the ladder's ISP stage */
 
-/* the forced value of ISP key i: despike and sharpness from the preset, grayscale on */
-static int isp_value(const alink_t *a, int i)
-{
-    return i == 0 ? (int)a->p->despike : i == 1 ? (int)a->p->sharpness : 1;
-}
-
 /* sets the forced values the camera does not have (waybeam drops them on every start/reinit) */
 static void isp_keep(alink_t *a, const conf_t *c, double t)
 {
-    if (!a->isp_floor || t < a->isp_next)
+    if (!a->isp.mask || t < a->isp_next)
         return;
     a->isp_next = t + ISP_EVERY;
     static char body[8192];
     if (http_get(c, "/api/v1/iq", body, sizeof(body)) != 200)
         return; /* camera not up yet: next time */
     for (int i = 0; i < ISP_N; i++) {
-        int v = isp_value(a, i);
-        if (!isp_forced(a->isp_floor, i) || iq_value(body, ISP_KEYS[i]) == v)
+        int v = a->isp.v[i];
+        if (!(a->isp.mask >> i & 1) || iq_value(body, ISP_KEYS[i]) == v)
             continue;
         char path[64], reply[256];
         snprintf(path, sizeof(path), "/api/v1/iq/set?%s=%d", ISP_KEYS[i], v);
@@ -697,27 +722,28 @@ static void isp_keep(alink_t *a, const conf_t *c, double t)
     }
 }
 
-/* the ISP stage to a level, the camera's values kept first; what the new level no longer forces is put back (a setting
- * the camera had on auto comes back as a fixed value until waybeam restarts). The caller reports. */
-static void isp_set(alink_t *a, const conf_t *c, double t, int level)
+/* the ISP values a level forces: what becomes forced is read from the camera first, what is no longer forced is put
+ * back (a setting the camera had on auto comes back as a fixed value until waybeam restarts). The caller reports. */
+static void isp_set(alink_t *a, const conf_t *c, double t, const isp_t *want)
 {
     static char body[8192];
-    int old = a->isp_floor;
-    if (level == old)
+    if (isp_eq(want, &a->isp))
         return;
-    if (!old) {
+    unsigned newly = want->mask & ~a->isp.mask;
+    if (newly) {
         int got = http_get(c, "/api/v1/iq", body, sizeof(body)) == 200;
         for (int i = 0; i < ISP_N; i++)
-            a->isp_saved[i] = got ? iq_value(body, ISP_KEYS[i]) : -1;
+            if (newly >> i & 1)
+                a->isp_saved[i] = got ? iq_value(body, ISP_KEYS[i]) : -1;
     }
-    a->isp_floor = level;
     for (int i = 0; i < ISP_N; i++) {
-        if (!isp_forced(old, i) || isp_forced(level, i) || a->isp_saved[i] < 0)
+        if (!(a->isp.mask >> i & 1) || want->mask >> i & 1 || a->isp_saved[i] < 0)
             continue;
         char path[64], reply[256];
         snprintf(path, sizeof(path), "/api/v1/iq/set?%s=%d", ISP_KEYS[i], a->isp_saved[i]);
         http_get(c, path, reply, sizeof(reply));
     }
+    a->isp = *want;
     a->isp_next = 0;
     isp_keep(a, c, t); /* at once */
 }
@@ -727,7 +753,7 @@ static void isp_set(alink_t *a, const conf_t *c, double t, int level)
 static const level_t *lv(const alink_t *a, int k) { return &a->lv[k - a->lv_lo]; }
 
 /* the full frame rate and picture: a bitrate level, not a picture level */
-static int full_pic(const alink_t *a, int k) { return lv(a, k)->fps == a->fps_full && lv(a, k)->isp == ISP_OFF; }
+static int full_pic(const alink_t *a, int k) { return lv(a, k)->fps == a->fps_full && !lv(a, k)->isp.mask; }
 
 /* the preset's levels for the camera's full frame rate; with link_ladder off they end above the first picture level.
  * a->level is clamped into them. */
@@ -739,9 +765,9 @@ static void ladder_build(alink_t *a)
     int n = 0;
     for (; n < p->nlv; n++) {
         const level_spec_t *s = &p->lv[n];
-        int fps = s->den ? a->fps_full * s->fps / s->den : s->fps && s->fps < a->fps_full ? s->fps : a->fps_full;
+        int fps = s->fps <= 1 ? (int)(a->fps_full * s->fps + 0.5) : s->fps < a->fps_full ? (int)(s->fps + 0.5) : a->fps_full;
         if (fps < 1) fps = 1;
-        if (n && !a->link_ladder && (fps < a->fps_full || s->isp != ISP_OFF))
+        if (n && !a->link_ladder && (fps < a->fps_full || s->isp.mask))
             break;
         a->lv[p->nlv - 1 - n] = (level_t){ s->kbps, fps, s->isp }; /* bottom first, moved down below */
     }
@@ -776,7 +802,7 @@ static int level_next(const alink_t *a, int dir)
     const level_t *cur = lv(a, a->level);
     for (int k = a->level + dir; k >= a->lv_lo && k <= a->lv_hi; k += dir) {
         const level_t *s = lv(a, k);
-        if (s->kbps != cur->kbps || s->isp != cur->isp || eff_fps(a, s->fps) != eff_fps(a, cur->fps))
+        if (s->kbps != cur->kbps || !isp_eq(&s->isp, &cur->isp) || eff_fps(a, s->fps) != eff_fps(a, cur->fps))
             return k;
     }
     return a->level;
@@ -792,7 +818,7 @@ static int level_set(alink_t *a, const conf_t *c, double t, int k, const char *r
         return 0;
     const level_t *s = lv(a, k);
     long prev = a->current;
-    int changed = k != a->level || s->kbps != a->current || s->isp != a->isp_floor || s->fps != a->fps_cap;
+    int changed = k != a->level || s->kbps != a->current || !isp_eq(&s->isp, &a->isp) || s->fps != a->fps_cap;
     /* live: /api/v1/set makes waybeam save its whole config, a lowered frame rate with it (it stayed at 15) */
     if (s->kbps != a->current && !camera_set_live(c, "video0.bitrate", s->kbps)) {
         fprintf(stderr, "camera %s:%s did not accept bitrate %ld\n", c->camera_host, c->camera_port, s->kbps);
@@ -800,7 +826,7 @@ static int level_set(alink_t *a, const conf_t *c, double t, int k, const char *r
     }
     a->current = s->kbps;
     a->level = k;
-    isp_set(a, c, t, s->isp);
+    isp_set(a, c, t, &s->isp);
     a->fps_cap = s->fps;
     fps_update_r(a, c, NULL);
     a->last_change = t;
@@ -848,7 +874,7 @@ static void release(alink_t *a, const conf_t *c, const char *reason)
     if (a->current != a->manual && camera_set_live(c, "video0.bitrate", a->manual))
         a->current = a->manual;
     a->fps_cap = a->fps_full;
-    isp_set(a, c, now(), ISP_OFF);
+    isp_set(a, c, now(), &(isp_t){ 0 });
     /* the frame rate goes back too, but not above the thermal cap while modem_alink keeps running */
     int back = strcmp(reason, "exit") && a->therm_fps > 0 && a->therm_fps < a->fps_full ? a->therm_fps : a->fps_full;
     if (a->fps != back && camera_set_live(c, "video0.fps", back))
