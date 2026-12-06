@@ -25,6 +25,7 @@ Config gConfig;
 
 #define RADTODEG(radians) ((radians) * (180.0 / M_PI))
 #define US_TO_CRSF(value) ((value - 1000) * (1792 - 191) / (2000 - 1000) + 191)
+#define CRSF_CHANNELS 16
 
 int main()
 {
@@ -223,10 +224,9 @@ int main()
                 if (std::regex_search(rxBuffer, matches, regexPattern))
                 {
                     size_t payloadLength = std::stol(matches[1]); // N + RC channels
-                    if (payloadLength != gConfig.rcChannels + 1)
+                    if (payloadLength != gConfig.rcChannels + 1 || gConfig.rcChannels > CRSF_CHANNELS)
                         continue;
-                    // TODO: optimise for stack
-                    uint16_t* payload = new uint16_t[payloadLength];
+                    uint16_t payload[1 + CRSF_CHANNELS]; // N and the RC channels
                     payload[0] = std::stoi(matches[2]) & 0xFFFF;
                     for (int i = 1; i <= gConfig.rcChannels; i++) // Populate payload with rc channels
                         payload[i] = std::stoi(matches[i + 2]) & 0xFFFF;
@@ -239,7 +239,6 @@ int main()
                         char buf[64];
                         int n = snprintf(buf, sizeof(buf), "CRC16 missmatch: recv=%d calc=%d", crcRecv, crcCalc);
                         Log(gConfig.debug, buf, n);
-                        delete[] payload;
                         continue;
                     }
 
@@ -259,6 +258,8 @@ int main()
                         for (size_t i = 0; i < payloadLength - 1; i++)
                             crsfChannels[i] = US_TO_CRSF(payload[i + 1]);
 
+                        // TODO: with RC_CHANNELS below 10
+                        // This needs entire rework and not hard coded channels and values
                         fsMode = payload[10] == 2000;
                         setGpioCached(gConfig.elrsSwitchPin, payload[9] == 2000); // CH9 high: the FC listens to the ground
                     }
@@ -269,7 +270,6 @@ int main()
                         if (elapsedTime >= 2)
                             lastN = 0;
                     }
-                    delete[] payload;
                 }
                 else
                 {
