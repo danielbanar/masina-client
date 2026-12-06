@@ -34,10 +34,10 @@ int main()
 
     gConfig.print();
 
-    int serialPort = open(gConfig.serialPort.c_str(), O_RDWR);
+    int serialSocket = open(gConfig.serialPort.c_str(), O_RDWR);
     int baudrate = 420000;
     struct termios2 tio;
-    ioctl(serialPort, TCGETS2, &tio);
+    ioctl(serialSocket, TCGETS2, &tio);
     tio.c_cflag &= ~CBAUD;
     tio.c_cflag |= BOTHER;
     tio.c_ispeed = baudrate;
@@ -50,30 +50,30 @@ int main()
     tio.c_oflag = 0;
     tio.c_lflag = 0;
 
-    if (ioctl(serialPort, TCSETS2, &tio) != 0)
+    if (ioctl(serialSocket, TCSETS2, &tio) != 0)
         printf("serial error");
 
     // Set the serial port to non-blocking mode
-    int flags = fcntl(serialPort, F_GETFL, 0);
+    int flags = fcntl(serialSocket, F_GETFL, 0);
     if (flags == -1)
     {
         perror("Failed to get file status flags");
-        close(serialPort);
+        close(serialSocket);
         return 1;
     }
 
     flags |= O_NONBLOCK;
-    if (fcntl(serialPort, F_SETFL, flags) == -1)
+    if (fcntl(serialSocket, F_SETFL, flags) == -1)
     {
         perror("Failed to set file status flags");
-        close(serialPort);
+        close(serialSocket);
         return 1;
     }
 
-    struct sockaddr_in serverAddr;
-    int sockfd = initializeSocket(gConfig.groundIP, 2223, serverAddr);
-    uint8_t dummybuf[5] = "INIT";
-    sendto(sockfd, dummybuf, 5, 0, (struct sockaddr*)&serverAddr, sizeof(serverAddr));
+    struct sockaddr_in groundAddr;
+    int udpSocket = initializeSocket(gConfig.groundIP, 2223, groundAddr);
+    uint8_t dummybuf[] = "INIT";
+    sendto(udpSocket, dummybuf, 5, 0, (struct sockaddr*)&groundAddr, sizeof(groundAddr));
     Log(gConfig.debug, "Sent: Init");
     while (true)
     {
@@ -83,7 +83,7 @@ int main()
         static auto lastValidPayload = std::chrono::steady_clock::now();
         static auto lastSentPayload = std::chrono::steady_clock::now();
         uint8_t serialBuffer[128] = {0};
-        int serialReadBytes = read(serialPort, &serialBuffer, sizeof(serialBuffer));
+        int serialReadBytes = read(serialSocket, &serialBuffer, sizeof(serialBuffer));
         try
         {
             if (serialReadBytes < 0)
@@ -109,14 +109,14 @@ int main()
                 char buf[64];
                 int n = snprintf(buf, sizeof(buf), "Serial read bytes: %d", serialReadBytes);
                 Log(gConfig.debug, buf, n);
-                sendto(sockfd, serialBuffer, serialReadBytes, 0, (struct sockaddr*)&serverAddr, sizeof(serverAddr));
+                sendto(udpSocket, serialBuffer, serialReadBytes, 0, (struct sockaddr*)&groundAddr, sizeof(groundAddr));
             }
 
-            char rxBuffer[128];
+            char udpBuffer[128];
             sockaddr_in clientAddr{};
             socklen_t addrLen = sizeof(clientAddr);
-            ssize_t bytesRead = recvfrom(sockfd, rxBuffer, sizeof(rxBuffer) - 1, 0, (struct sockaddr*)&clientAddr, &addrLen);
-            if (bytesRead == -1)
+            ssize_t udpReadBytes = recvfrom(udpSocket, udpBuffer, sizeof(udpBuffer) - 1, 0, (struct sockaddr*)&clientAddr, &addrLen);
+            if (udpReadBytes == -1)
             {
                 if (errno == EWOULDBLOCK || errno == EAGAIN)
                 {
@@ -178,10 +178,10 @@ int main()
                         crsfPayload[23] = ((crsfChannels[14] >> 6) & 0x1F) | ((crsfChannels[15] & 0x07) << 5);
                         crsfPayload[24] = ((crsfChannels[15] >> 3) & 0xFF);
                         crsfPayload[25] = CRC8(crsfPayload, 2, 0x18 - 1);
-                        ssize_t bytes_written = write(serialPort, crsfPayload, 26);
+                        ssize_t serialWrittenBytes = write(serialSocket, crsfPayload, 26);
             
                         static auto lastMspPoll = currentTime;
-                        if (gConfig.mspPollMs > 0 && bytes_written == 26 &&
+                        if (gConfig.mspPollMs > 0 && serialWrittenBytes == 26 &&
                             std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - lastMspPoll).count() >= gConfig.mspPollMs)
                         {
                             // sync, length, type 0x7A, to the FC (C8) from the radio (EA), MSPv1 start, size 1,
@@ -189,12 +189,12 @@ int main()
                             // type..checksum. Older MSP-over-CRSF (the FC here) needs the XOR checksum: without it the
                             // reply was a CRC error (35 01 01 76); newer INAV ignores bytes past the size.
                             static const uint8_t mspWpRequest[11] = {0xC8, 0x09, 0x7A, 0xC8, 0xEA, 0x30, 0x01, 0x76, 0xFF, 0x88, 0x46};
-                            if (write(serialPort, mspWpRequest, sizeof(mspWpRequest)) == (ssize_t)sizeof(mspWpRequest))
+                            if (write(serialSocket, mspWpRequest, sizeof(mspWpRequest)) == (ssize_t)sizeof(mspWpRequest))
                                 Log(gConfig.debug, "Sent: MSP_WP #255");
                             lastMspPoll = currentTime;
                         }
                         /*static uint8_t linkPayload[15] = "\xC8\x0C\x14\x10\x17\x64\x05\x00\x01\x01\x00\x00\x00\x59"; //Dummy data
-                        bytes_written = write(serialPort, linkPayload, 14);*/
+                        serialWrittenBytes = write(serialSocket, linkPayload, 14);*/
                         lastSentPayload = currentTime;
                     }
                     usleep(5000);
@@ -205,15 +205,15 @@ int main()
                     usleep(100000);
                 }
             }
-            else if (bytesRead == 0)
+            else if (udpReadBytes == 0)
             {
                 Log(gConfig.debug, "Connection closed by the server");
                 usleep(100000);
             }
-            else if (bytesRead > 0)
+            else if (udpReadBytes > 0)
             {
-                rxBuffer[bytesRead] = '\0';
-                Log(gConfig.debug, rxBuffer, bytesRead);
+                udpBuffer[udpReadBytes] = '\0';
+                Log(gConfig.debug, udpBuffer, udpReadBytes);
                 std::string strRegexpattern = "^CTL";
                 for (size_t i = 0; i < gConfig.rcChannels + 3; i++) // Length + N + RC channels + CRC16
                     strRegexpattern += ",(-?\\d+)";
@@ -221,7 +221,7 @@ int main()
 
                 static std::regex regexPattern(strRegexpattern);
                 std::cmatch matches;
-                if (std::regex_search(rxBuffer, matches, regexPattern))
+                if (std::regex_search(udpBuffer, matches, regexPattern))
                 {
                     size_t payloadLength = std::stol(matches[1]); // N + RC channels
                     if (payloadLength != gConfig.rcChannels + 1 || gConfig.rcChannels > CRSF_CHANNELS)
@@ -273,7 +273,7 @@ int main()
                 }
                 else
                 {
-                    std::cout << "Received on CRSF: " << rxBuffer;
+                    std::cout << "Received on CRSF: " << udpBuffer;
                 }
             }
         }
@@ -283,7 +283,7 @@ int main()
             usleep(10000); // Sleep for 1 second on exception
         }
     }
-    close(sockfd);
-    close(serialPort);
+    close(udpSocket);
+    close(serialSocket);
     return 0;
 }
