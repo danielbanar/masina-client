@@ -342,7 +342,9 @@ uint8_t CRC8(const uint8_t* data, size_t start, size_t length)
 
 bool setGpioCached(int pin, bool value)
 {
-    if (pin < 0 || pin >= GPIO_PINS) {
+    if (pin < 0)
+        return false;
+    if (pin >= GPIO_PINS) {
         fprintf(stderr, "gpio %d: only pins 0-%d are supported\n", pin, GPIO_PINS - 1);
         return false;
     }
