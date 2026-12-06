@@ -79,8 +79,8 @@ int main()
         usleep(2000);
         static uint16_t crsfChannels[16] = {992, 992, 1716, 992, 191, 191, 191, 191, 997, 997, 997, 997, 0, 0, 1811, 1811};
         static bool fsMode = false;
-        static auto lastValidPayload = std::chrono::high_resolution_clock::now();
-        static auto lastSentPayload = std::chrono::high_resolution_clock::now();
+        static auto lastValidPayload = std::chrono::steady_clock::now();
+        static auto lastSentPayload = std::chrono::steady_clock::now();
         uint8_t serialBuffer[128] = {0};
         int serialReadBytes = read(serialPort, &serialBuffer, sizeof(serialBuffer));
         try
@@ -119,7 +119,7 @@ int main()
             {
                 if (errno == EWOULDBLOCK || errno == EAGAIN)
                 {
-                    auto currentTime = std::chrono::high_resolution_clock::now();
+                    auto currentTime = std::chrono::steady_clock::now();
                     auto elapsedTimeValid = std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - lastValidPayload).count();
                     if (elapsedTimeValid >= gConfig.localTimeout)
                     {
@@ -255,7 +255,7 @@ int main()
                     if (lastN < N) // In order
                     {
                         lastN = N;
-                        lastValidPayload = std::chrono::high_resolution_clock::now();
+                        lastValidPayload = std::chrono::steady_clock::now();
                         for (size_t i = 0; i < payloadLength - 1; i++)
                             crsfChannels[i] = US_TO_CRSF(payload[i + 1]);
 
@@ -264,7 +264,7 @@ int main()
                     }
                     else
                     {
-                        auto currentTime = std::chrono::high_resolution_clock::now();
+                        auto currentTime = std::chrono::steady_clock::now();
                         auto elapsedTime = std::chrono::duration_cast<std::chrono::seconds>(currentTime - lastValidPayload).count();
                         if (elapsedTime >= 2)
                             lastN = 0;
