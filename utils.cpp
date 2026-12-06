@@ -1,7 +1,9 @@
 #include "utils.h"
 #include "config.h"
 #include <arpa/inet.h>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
@@ -334,6 +336,33 @@ uint8_t CRC8(const uint8_t* data, size_t start, size_t length)
     }
 
     return crc;
+}
+
+#define GPIO_PINS 256
+
+bool setGpioCached(int pin, bool value)
+{
+    if (pin < 0 || pin >= GPIO_PINS) {
+        fprintf(stderr, "gpio %d: only pins 0-%d are supported\n", pin, GPIO_PINS - 1);
+        return false;
+    }
+
+    // -1 = unknown, 0 = low, 1 = high
+    static int8_t pins[GPIO_PINS];
+    static bool initialized = [] { memset(pins, -1, sizeof pins); return true; }();
+    (void)initialized;
+
+    int8_t state = value;
+    if (pins[pin] == state)
+        return false;
+    pins[pin] = state;
+
+    char command[32];
+    snprintf(command, sizeof command, "gpio %s %d", value ? "set" : "clear", pin);
+    int ret = std::system(command);
+    if (ret)
+        fprintf(stderr, "%s failed (%d)\n", command, ret);
+    return true;
 }
 
 static int gFd = -1;

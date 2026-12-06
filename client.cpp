@@ -124,9 +124,8 @@ int main()
                     if (elapsedTimeValid >= gConfig.localTimeout)
                     {
                         // No data for 5m - Switch to local controller
-                        std::string command = "gpio clear " + std::to_string(gConfig.elrsSwitchPin);
-                        std::system(command.c_str());
-                        Log(gConfig.debug, "LOCAL TIMEOUT!");
+                        if(setGpioCached(gConfig.elrsSwitchPin, false))
+                            Log(gConfig.debug, "LOCAL TIMEOUT!");
                     }
                     else if (elapsedTimeValid >= gConfig.failsafeTimeout)
                     {
@@ -261,15 +260,7 @@ int main()
                             crsfChannels[i] = US_TO_CRSF(payload[i + 1]);
 
                         fsMode = payload[10] == 2000;
-                        bool remote = payload[9] == 2000;
-                        static bool lastRemoteState = false;
-                        if (remote != lastRemoteState)
-                        {
-                            std::string command =
-                                remote ? "gpio set " + std::to_string(gConfig.elrsSwitchPin) : "gpio clear " + std::to_string(gConfig.elrsSwitchPin);
-                            std::system(command.c_str());
-                            lastRemoteState = remote;
-                        }
+                        setGpioCached(gConfig.elrsSwitchPin, payload[9] == 2000); // CH9 high: the FC listens to the ground
                     }
                     else
                     {
