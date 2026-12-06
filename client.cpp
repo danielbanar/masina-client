@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <netinet/in.h>
+#include <poll.h>
 #include <regex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,8 @@ Config gConfig;
 #define RADTODEG(radians) ((radians) * (180.0 / M_PI))
 #define US_TO_CRSF(value) ((value - 1000) * (1792 - 191) / (2000 - 1000) + 191)
 #define CRSF_CHANNELS 16
+#define RC_MIN_GAP_US 2000
+#define RC_KEEPALIVE_US 20000
 
 int main()
 {
@@ -77,11 +80,18 @@ int main()
     Log(gConfig.debug, "Sent: Init");
     while (true)
     {
-        usleep(2000);
         static uint16_t crsfChannels[16] = {992, 992, 1716, 992, 191, 191, 191, 191, 997, 997, 997, 997, 0, 0, 1811, 1811};
         static bool fsMode = false;
         static auto lastValidPayload = std::chrono::steady_clock::now();
         static auto lastSentPayload = std::chrono::steady_clock::now();
+        static bool freshChannels = false; // new set of RC channels
+
+        // Sleep until the serial port or the UDP socket has data, or the next RC frame is due
+        long long sinceSentUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - lastSentPayload).count();
+        long long waitUs = (freshChannels ? RC_MIN_GAP_US : RC_KEEPALIVE_US) - sinceSentUs;
+        struct pollfd fds[2] = {{serialSocket, POLLIN, 0}, {udpSocket, POLLIN, 0}};
+        poll(fds, 2, waitUs > 0 ? (int)((waitUs + 999) / 1000) : 0);
+
         uint8_t serialBuffer[128] = {0};
         int serialReadBytes = read(serialSocket, &serialBuffer, sizeof(serialBuffer));
         try
@@ -148,8 +158,8 @@ int main()
                         crsfChannels[5] = CRSF_CHANNEL_VALUE_MIN;         // ANGLE MODE MODE
                         Log(gConfig.debug, "STAB TIMEOUT!");
                     }
-                    auto elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - lastSentPayload).count();
-                    if (elapsedTime > 10)
+                    auto elapsedTime = std::chrono::duration_cast<std::chrono::microseconds>(currentTime - lastSentPayload).count();
+                    if ((freshChannels && elapsedTime >= RC_MIN_GAP_US) || elapsedTime >= RC_KEEPALIVE_US)
                     {
                         static uint8_t crsfPayload[26];
                         crsfPayload[0] = 0xC8;
@@ -196,8 +206,8 @@ int main()
                         /*static uint8_t linkPayload[15] = "\xC8\x0C\x14\x10\x17\x64\x05\x00\x01\x01\x00\x00\x00\x59"; //Dummy data
                         serialWrittenBytes = write(serialSocket, linkPayload, 14);*/
                         lastSentPayload = currentTime;
+                        freshChannels = false;
                     }
-                    usleep(5000);
                 }
                 else
                 {
@@ -257,6 +267,7 @@ int main()
                         lastValidPayload = std::chrono::steady_clock::now();
                         for (size_t i = 0; i < payloadLength - 1; i++)
                             crsfChannels[i] = US_TO_CRSF(payload[i + 1]);
+                        freshChannels = true;
 
                         // TODO: with RC_CHANNELS below 10
                         // This needs entire rework and not hard coded channels and values
