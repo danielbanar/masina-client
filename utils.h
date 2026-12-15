@@ -48,6 +48,8 @@ void getSignalStrength(int& rssi, int& snr);
 int16_t CRC16(uint16_t* data, size_t length);
 uint8_t CRC8(const uint8_t* data, size_t start, size_t length);
 
+bool setGpioCached(int pin, bool value);
+
 // Lightweight logger. File mode writes to LOG_DIR/masina_<date>_<time>.log, opened on the first
 // File log and only if LOG_DIR is a mounted rw filesystem (SD card); opening is attempted once.
 // The file is never truncated or rotated. No heap allocation per entry.
